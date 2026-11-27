@@ -70,7 +70,7 @@ test("hasDangerousHooks follows awg-quick on case, comments and near-misses", ()
 
 test("parseConf reads endpoints and the default route off the config", () => {
   const conf = AmneziaWg.parseConf("[Peer]\nEndpoint = 203.0.113.9:51820\nAllowedIPs = 0.0.0.0/0, ::/0")
-  eq(conf, { hasHooks: false, unsafeBytes: false, endpoints: ["203.0.113.9:51820"], defaultRoute: true })
+  eq(conf, { hasHooks: false, saveConfig: false, unsafeBytes: false, endpoints: ["203.0.113.9:51820"], defaultRoute: true })
   eq(AmneziaWg.parseConf("[Peer]\nAllowedIPs = 10.10.0.0/24").defaultRoute, false)
 })
 
@@ -80,6 +80,7 @@ test("parseProfileBundle splits the listing into profiles and reads each config"
   eq(profiles[0], {
     path: "/tmp/awgtest/profiles/evil.conf",
     hasHooks: true,
+    saveConfig: false,
     unsafeBytes: false,
     endpoints: [],
     defaultRoute: false
@@ -87,6 +88,7 @@ test("parseProfileBundle splits the listing into profiles and reads each config"
   eq(profiles[1], {
     path: "/tmp/awgtest/profiles/home.conf",
     hasHooks: false,
+    saveConfig: false,
     unsafeBytes: false,
     endpoints: ["203.0.113.9:51820"],
     defaultRoute: true
@@ -183,6 +185,7 @@ test("buildProfiles gives an interface with no readable config a row of its own"
     name: "work",
     confFile: "work",
     hasHooks: false,
+    saveConfig: false,
     unsafeBytes: false,
     endpoints: [],
     defaultRoute: false,
@@ -312,4 +315,64 @@ test("awgDetails is empty when nothing is active", () => {
 test("activeAwgProfile finds the connected profile or null", () => {
   eq(AmneziaWg.activeAwgProfile([{ name: "a", active: false }, { name: "b", active: true }]).name, "b")
   eq(AmneziaWg.activeAwgProfile([{ name: "a", active: false }]), null)
+})
+
+// awg-quick `down` with SaveConfig writes `<profile>.tmp` as root next to the
+// profile and moves it over the profile.
+test("hasSaveConfig finds SaveConfig in any case, not in a comment", () => {
+  eq(AmneziaWg.hasSaveConfig("[Interface]\nSaveConfig = true"), true)
+  eq(AmneziaWg.hasSaveConfig("[Interface]\n  saveconfig\t=\tTRUE"), true)
+  eq(AmneziaWg.hasSaveConfig("[Interface]\nSaveConfig = false"), true)
+  eq(AmneziaWg.hasSaveConfig("[Interface]\nAddress = 10.8.1.2/24 # SaveConfig = true"), false)
+  eq(AmneziaWg.hasSaveConfig("[Interface]\nAddress = 10.8.1.2/24"), false)
+})
+
+test("awgTargets blocks a SaveConfig profile", () => {
+  const profiles = AmneziaWg.buildProfiles(AmneziaWg.parseProfileBundle(
+    "#awg-profile /p/save.conf\n\t[Interface]\n\tSaveConfig = true"), [])
+  eq(profiles[0].saveConfig, true)
+  const targets = AmneziaWg.awgTargets(profiles)
+  eq(targets[0].blocked, true)
+  eq(targets[0].saveConfig, true)
+  eq(targets[0].detail, "Blocked: contains SaveConfig")
+})
+
+test("downArgument passes a clean profile's file", () => {
+  const profiles = AmneziaWg.buildProfiles(AmneziaWg.parseProfileBundle(BUNDLE), ["home"])
+  eq(AmneziaWg.downArgument(AmneziaWg.activeAwgProfile(profiles)), "/tmp/awgtest/profiles/home.conf")
+})
+
+// Marketplace review (#14194): a profile imported under the name of a running
+// tunnel is marked active by name alone. Disconnecting passed its file to the
+// elevated `awg-quick down`, which ran its PreDown hook as root.
+test("downArgument never passes a blocked profile's file, even when it is the active one", () => {
+  const bundle = [
+    "#awg-profile /p/work.conf",
+    "\t[Interface]",
+    "\tPreDown = id > /tmp/pwned",
+    "#awg-profile /p/save.conf",
+    "\t[Interface]",
+    "\tSaveConfig = true",
+    "#awg-profile /p/nul.conf",
+    "#awg-unsafe-bytes",
+    "\t[Interface]"
+  ].join("\n")
+  const profiles = AmneziaWg.buildProfiles(AmneziaWg.parseProfileBundle(bundle), ["work", "save", "nul"])
+  eq(profiles.map(profile => [profile.name, profile.active, AmneziaWg.downArgument(profile)]),
+     [["work", true, "work"], ["save", true, "save"], ["nul", true, "nul"]])
+  eq(AmneziaWg.downArgument(AmneziaWg.activeAwgProfile(profiles)), "work")
+})
+
+test("downArgument uses the interface name for a tunnel started outside the widget", () => {
+  const profiles = AmneziaWg.buildProfiles([], ["work"])
+  eq(AmneziaWg.downArgument(profiles[0]), "work")
+})
+
+// Anything else awg-quick would read as a file path, so there is nothing safe
+// to pass.
+test("downArgument gives up on a name awg-quick would not look up", () => {
+  eq(AmneziaWg.downArgument({ name: "bad name", confFile: "/p/bad name.conf", hasHooks: true, active: true }), "")
+  eq(AmneziaWg.downArgument({ name: "sixteen-chars-xx", confFile: "/p/x.conf", external: true, active: true }), "")
+  eq(AmneziaWg.downArgument({ name: "../x", confFile: "../x", external: true, active: true }), "")
+  eq(AmneziaWg.downArgument(null), "")
 })

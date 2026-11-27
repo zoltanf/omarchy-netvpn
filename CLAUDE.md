@@ -114,6 +114,23 @@ screenshots of the author's machine out of it.
   one pre-existing Low: a file name with a newline forged listing lines;
   fixed the same day with `[[ $f == *[[:cntrl:]]* ]] && continue` in the loop.
 
+- 0.3.5 (2026-11-26), marketplace review (High, 2026-11-11): a row is
+  `active` by basename match only, so a hooked profile imported under the
+  name of a running tunnel was marked active and `disconnect()` passed its
+  file to elevated `awg-quick down` (PreDown runs as root). Fix:
+  `AmneziaWg.downArgument()` gives `down` the confFile only for an unblocked,
+  non-external profile; otherwise the bare interface name (awg-quick 3.1
+  maps `^[a-zA-Z0-9_=+.-]{1,15}$` to `/etc/amnezia/amneziawg/<name>.conf`,
+  one path, no fallback), else "" and the panel refuses. Used for
+  disconnect and the handover in `connectTo()`. Also blocks any `SaveConfig`
+  line (`saveConfig` flag): `down` then writes `<profile>.tmp` as root in the
+  profile's folder and moves it over the profile. Verified: vpn/tests 158
+  pass; awg-quick 3.1.20260812's own `parse_options` (extracted) loads
+  PreDown/SaveConfig from the old file argument and only the /etc path from
+  the bare name; the real listing command through the model gives
+  `down=work` for the reviewer's case; shell restart logs no new errors.
+  Not exercised: a real AmneziaWG disconnect (amneziawg-tools not installed).
+
 ## Dead ends / gotchas
 
 - **qmllint is useless here.** It cannot resolve Quickshell's `qs.*` modules

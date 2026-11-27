@@ -69,6 +69,21 @@ function hasDangerousHooks(confText) {
   return false
 }
 
+// netvpn: `SaveConfig = true` makes `awg-quick down` write, as root, a new
+// config (with the running tunnel's private key) to `<profile>.tmp` in the
+// profile's directory and move it over the profile. For a profile in the
+// user's own folder that is a root write into a user-writable directory, so
+// any SaveConfig line blocks the profile, as a hook does. AmneziaVPN exports
+// do not use it.
+function hasSaveConfig(confText) {
+  var lines = String(confText || "").split("\n")
+  for (var i = 0; i < lines.length; i++) {
+    var directive = confDirective(lines[i])
+    if (directive && directive.key === "saveconfig") return true
+  }
+  return false
+}
+
 // Control characters other than tab, CR and LF. awg-quick reads the config
 // with Bash's `read`, which drops NUL bytes without a word, so `Post<NUL>Up =`
 // is a PostUp hook to awg-quick while every text-level check here sees an
@@ -105,6 +120,7 @@ function parseConf(confText) {
   }
   return {
     hasHooks: hasDangerousHooks(confText),
+    saveConfig: hasSaveConfig(confText),
     unsafeBytes: hasUnsafeChars(confText),
     endpoints: endpoints,
     defaultRoute: defaultRoute
@@ -143,6 +159,7 @@ function parseProfileBundle(raw) {
     profiles.push({
       path: entries[k].path,
       hasHooks: conf.hasHooks,
+      saveConfig: conf.saveConfig,
       unsafeBytes: entries[k].unsafeBytes || conf.unsafeBytes,
       endpoints: conf.endpoints,
       defaultRoute: conf.defaultRoute
@@ -171,6 +188,11 @@ function interfaceFor(confFile) {
 // see a profile is stale, not proof the tunnel ended. awg-quick resolves a bare
 // interface name against its own directory, so `awg-quick down work` takes it
 // down without the widget ever having read the file.
+//
+// netvpn: `active` is a name match and nothing more. A profile imported under
+// the name of a tunnel that is already up is marked active too, although that
+// tunnel came from another file. See downArgument for what that means for
+// bringing it down.
 function buildProfiles(entries, upInterfaces) {
   var up = upInterfaces || []
   var profiles = []
@@ -183,6 +205,7 @@ function buildProfiles(entries, upInterfaces) {
       name: name,
       confFile: entries[i].path,
       hasHooks: entries[i].hasHooks === true,
+      saveConfig: entries[i].saveConfig === true,
       unsafeBytes: entries[i].unsafeBytes === true,
       endpoints: entries[i].endpoints || [],
       defaultRoute: entries[i].defaultRoute === true,
@@ -197,6 +220,7 @@ function buildProfiles(entries, upInterfaces) {
       name: up[j],
       confFile: up[j],
       hasHooks: false,
+      saveConfig: false,
       unsafeBytes: false,
       endpoints: [],
       defaultRoute: false,
@@ -205,6 +229,32 @@ function buildProfiles(entries, upInterfaces) {
     })
   }
   return profiles
+}
+
+// netvpn: a profile that may not be connected: root hooks, SaveConfig, or
+// hidden control bytes.
+function isBlocked(profile) {
+  return !!profile && (profile.hasHooks === true || profile.saveConfig === true || profile.unsafeBytes === true)
+}
+
+// awg-quick 3.1 turns an argument of this shape into
+// /etc/amnezia/amneziawg/<name>.conf and treats anything else as a file path.
+var AWG_INTERFACE_NAME = /^[a-zA-Z0-9_=+.-]{1,15}$/
+
+// netvpn: what the elevated `awg-quick down` for this profile is given, or ""
+// when there is nothing safe to give it. `down` reads the file it is given and
+// runs that file's PreDown/PostDown hooks and SaveConfig as root. Because
+// `active` is only a name match (see buildProfiles), the file of a blocked
+// profile must never get there: importing a profile with hooks under the
+// name of a running tunnel, then disconnecting, would run its hooks. A blocked
+// or external profile is taken down by its bare interface name instead, so
+// awg-quick reads its own root-owned config, and fails if there is none
+// rather than falling back to the profile's file.
+function downArgument(profile) {
+  if (!profile) return ""
+  if (profile.external !== true && !isBlocked(profile)) return String(profile.confFile || "")
+  var name = String(profile.name || "")
+  return AWG_INTERFACE_NAME.test(name) ? name : ""
 }
 
 // One line per up interface, "<iface>\t<rxBytes>\t<txBytes>", built by the
@@ -273,9 +323,10 @@ function awgTargets(profiles) {
   for (var i = 0; i < profiles.length; i++) {
     var profile = profiles[i]
     var detailText = "AmneziaWG profile"
-    var blocked = profile.hasHooks === true || profile.unsafeBytes === true
+    var blocked = isBlocked(profile)
     if (profile.unsafeBytes) detailText = "Blocked: contains hidden control characters"
     else if (profile.hasHooks) detailText = "Blocked: contains root hooks"
+    else if (profile.saveConfig) detailText = "Blocked: contains SaveConfig"
     else if (profile.external) detailText = profile.active ? "Connected · started outside the widget" : "Started outside the widget"
     else if (profile.active) detailText = "Connected"
     targets.push({
@@ -287,6 +338,7 @@ function awgTargets(profiles) {
       active: profile.active === true,
       external: profile.external === true,
       hasHooks: profile.hasHooks === true,
+      saveConfig: profile.saveConfig === true,
       unsafeBytes: profile.unsafeBytes === true,
       // Part of the target contract: the panel draws a blocked row dimmed, so a
       // profile that cannot be connected does not look like one that can.

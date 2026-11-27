@@ -130,10 +130,12 @@ Item {
   function connectTo(target) {
     if (!_toolsPresent || _working || !target || !target.confFile) return
 
-    if (target.blocked || target.hasHooks || target.unsafeBytes) {
+    if (target.blocked || AmneziaWg.isBlocked(target)) {
       root.lastError = target.unsafeBytes
         ? "Blocked: profile contains hidden control characters (such as NUL bytes). Remove them to connect."
-        : "Blocked: profile contains executable root hooks (PostUp/PreUp). Remove hooks to connect."
+        : target.hasHooks
+          ? "Blocked: profile contains executable root hooks (PostUp/PreUp). Remove hooks to connect."
+          : "Blocked: profile contains SaveConfig, which makes awg-quick write files as root. Remove it to connect."
       root.actionStatus = "Blocked for security"
       actionStatusTimer.restart()
       return
@@ -148,10 +150,16 @@ Item {
     // is never a request for both. The controller only enforces this between
     // backends, so the profiles inside this one take each other down: the
     // active tunnel first, then the one that was asked for.
+    //
+    // netvpn: the old tunnel goes down through AmneziaWg.downArgument, never
+    // straight through its confFile (see there). With nothing safe to pass,
+    // the handover is skipped and the up below runs anyway, as it does when
+    // the down fails.
     var active = AmneziaWg.activeAwgProfile(profiles)
-    if (active && active.confFile !== target.confFile) {
+    var activeDown = active ? AmneziaWg.downArgument(active) : ""
+    if (active && active.confFile !== target.confFile && activeDown !== "") {
       _stage = "handover"
-      connectProcess.command = root.elevate(["down", active.confFile])
+      connectProcess.command = root.elevate(["down", activeDown])
     } else {
       _stage = "final"
       connectProcess.command = root.elevate(["up", target.confFile])
@@ -165,11 +173,19 @@ Item {
     var active = AmneziaWg.activeAwgProfile(profiles)
     if (!active) return
 
+    // netvpn: never the active row's confFile as such; see
+    // AmneziaWg.downArgument.
+    var downArg = AmneziaWg.downArgument(active)
+    if (downArg === "") {
+      lastError = "Cannot disconnect " + active.name + " from the panel. Take it down with awg-quick in a terminal."
+      return
+    }
+
     _desired = 0
     _stage = "final"
     lastError = ""
     actionStatus = "Disconnecting…"
-    connectProcess.command = root.elevate(["down", active.confFile])
+    connectProcess.command = root.elevate(["down", downArg])
     connectProcess.running = true
   }
 

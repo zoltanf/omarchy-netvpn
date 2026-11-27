@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.5 — 2026-11-26
+
+- Disconnecting an AmneziaWG tunnel no longer hands a blocked profile to
+  `awg-quick down`. A profile counts as connected when its file name matches
+  a running tunnel, so a profile imported under the name of a tunnel started
+  elsewhere showed as connected, and disconnecting ran its `PreDown` hook as
+  root. A blocked profile (and a tunnel started outside the widget) is now
+  taken down by interface name, which makes awg-quick use its own config in
+  `/etc/amnezia/amneziawg`. If that config does not exist, the disconnect
+  fails with awg-quick's error. The same applies when switching from such a
+  tunnel to another profile.
+- AmneziaWG profiles with a `SaveConfig` line are blocked from connecting:
+  on disconnect it makes awg-quick write the running config, private key
+  included, as root into the profile's folder. The row reads "Blocked:
+  contains SaveConfig".
+
 ## 0.3.4 — 2026-11-08
 
 - AmneziaWG profiles that contain control characters (NUL bytes and the like,
